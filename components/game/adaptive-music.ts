@@ -400,26 +400,39 @@ export function createAdaptiveMusic(options: AdaptiveMusicOptions): AdaptiveMusi
       const identity = ++token;
       try { ctx ??= makeContext(); } catch { fail(4); throw new Error('Web Audio unavailable'); }
       const context = ctx;
-      // Inside the user's gesture; the promise may settle later.
-      const resumed = context.resume().catch(() => undefined);
-      if (started) {
-        await resumed;
+      const requireRunning = () => {
         if (identity !== token) throw new AbortError();
-        paused = false; emit('playing'); return;
-      }
-      emit('waiting');
+        if (context.state !== 'running') {
+          paused = true;
+          throw new DOMException('Audio playback needs a user gesture', 'NotAllowedError');
+        }
+      };
+      // Call resume inside the gesture. Propagate a browser rejection to the
+      // player so it can offer Play again without reporting a false start.
       try {
-        loading ??= load(context);
-        loaded = await loading;
+        await context.resume();
       } catch (e) {
-        loading = null;
         if (identity !== token) throw new AbortError();
-        fail((e as { code?: number }).code ?? 2);
+        paused = true;
         throw e;
       }
-      await resumed;
-      if (identity !== token) throw new AbortError();
-      begin(context);
+      requireRunning();
+      if (!started) {
+        emit('waiting');
+        const pending = (loading ??= load(context));
+        let buffers: Loaded;
+        try {
+          buffers = await pending;
+        } catch (e) {
+          if (loading === pending) loading = null;
+          if (identity !== token) throw new AbortError();
+          fail((e as { code?: number }).code ?? 2);
+          throw e;
+        }
+        requireRunning();
+        loaded = buffers;
+        begin(context);
+      }
       error = null; paused = false; emit('playing');
     },
     pause() {

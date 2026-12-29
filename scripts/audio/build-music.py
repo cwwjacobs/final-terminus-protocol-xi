@@ -33,7 +33,6 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -93,6 +92,44 @@ def encode_mp3(data: np.ndarray, sr: int, dest: Path, kbps: int) -> None:
              '-joint_stereo', '1', '-write_xing', '1', str(dest)])
 
 
+def publish_build(args: argparse.Namespace) -> None:
+    """Stage the full build and only replace unmodified files from a prior build."""
+    out = args.out
+    source = args.source.resolve()
+    if out.is_symlink():
+        raise ValueError(f'Refusing a symlink output directory: {out}')
+    out.mkdir(parents=True, exist_ok=True)
+    receipt = out / 'manifest.json'
+    previous = {}
+    if receipt.is_symlink() or receipt.resolve() == source:
+        raise ValueError(f'Unsafe output manifest: {receipt}')
+    if receipt.exists():
+        prior = json.loads(receipt.read_text(encoding='utf-8'))
+        if (not isinstance(prior, dict) or prior.get('version') != 1
+                or prior.get('format') != 'audio/mpeg' or not isinstance(prior.get('files'), dict)):
+            raise ValueError(f'Unrecognized manifest in {out}. Choose a new output directory.')
+        previous = prior['files']
+
+    with tempfile.TemporaryDirectory(dir=out, prefix='.build-') as temp:
+        stage = Path(temp)
+        files = build(args, source, stage)
+        # Check every destination before publishing any file. Never take paths
+        # from an existing manifest or remove unrelated files in the directory.
+        for name in files:
+            dest = out / name
+            if dest.is_symlink() or dest.resolve() == source:
+                raise ValueError(f'Unsafe output path: {dest}')
+            if dest.exists():
+                old = previous.get(name)
+                if not dest.is_file() or not isinstance(old, dict) or old.get('sha256') != sha256(dest):
+                    raise ValueError(f'Refusing to overwrite an untracked or edited file: {dest}')
+        for name in files:
+            (stage / name).replace(out / name)
+        (stage / 'manifest.json').replace(receipt)
+    total_bytes = sum(f['bytes'] for f in files.values())
+    print(f'wrote {len(files)} files, {total_bytes / 1024 / 1024:.2f} MiB, manifest {receipt}')
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--source', required=True, type=Path, help='mastered track (mp3/wav)')
@@ -111,7 +148,11 @@ def main() -> int:
     ap.add_argument('--provenance', default='', help='free text recorded in the manifest')
     args = ap.parse_args()
 
-    source = args.source.resolve()
+    publish_build(args)
+    return 0
+
+
+def build(args: argparse.Namespace, source: Path, out: Path) -> dict[str, dict]:
     mix, sr = decode(source)
     beat = 60 / args.tempo
     bar = 4 * beat
@@ -149,10 +190,6 @@ def main() -> int:
         stems['other'] = stems['other'] + stems.pop('vocals') - err
         separation_notes = {'residualDb': round(float(err_db), 2), 'vocalsDb': round(float(vocals_db), 2), 'foldedIntoOther': ['vocals', 'residual']}
 
-    out = args.out
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
     files: dict[str, dict] = {}
 
     def emit(name: str, data: np.ndarray, kbps: int, **meta) -> None:
@@ -213,9 +250,7 @@ def main() -> int:
         'build': ' '.join(['scripts/audio/build-music.py'] + [arg if ' ' not in arg else repr(arg) for arg in sys.argv[1:]]),
     }
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    total_bytes = sum(f['bytes'] for f in files.values())
-    print(f'wrote {len(files)} files, {total_bytes / 1024 / 1024:.2f} MiB, manifest {out / "manifest.json"}')
-    return 0
+    return files
 
 
 if __name__ == '__main__':

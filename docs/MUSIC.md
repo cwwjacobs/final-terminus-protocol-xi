@@ -53,6 +53,10 @@ Mock-media tests cover music playback intent, browser rejection, visibility chan
 
 ## Building the assets
 
+The builder stages all files in a temporary directory. A rebuild replaces only outputs whose hashes still match the previous manifest. It leaves unrelated files alone and stops on an edited file, a conflicting name or a symlink at the destination. Use a fresh output directory to keep an edited copy.
+
+To test file handling without processing audio, run `python -m pytest scripts/audio/test_build_output.py` in a virtual environment with pytest, NumPy, SciPy, and SoundFile installed. The tests use temporary files and a substitute encoder.
+
 ```sh
 python3 -m demucs -n htdemucs -d cpu -o work/audio/stems public/audio/siege-of-the-gilded-hall.mp3   # ~2 min CPU
 python3 -I scripts/audio/build-music.py --source public/audio/siege-of-the-gilded-hall.mp3 \

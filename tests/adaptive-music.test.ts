@@ -261,6 +261,43 @@ test('pause suspends, play resumes without reloading; volume and mute drive the 
   assert.equal(ctx.closed, true);
 });
 
+test('a rejected audio gesture stays blocked until the player retries successfully', async () => {
+  const { ctx, media, events, requests } = engine();
+  const resume = ctx.resume.bind(ctx);
+  ctx.resume = async () => { throw new DOMException('Gesture required', 'NotAllowedError'); };
+  const player = createMusicPlayer();
+  player.attachAudio(media);
+  player.unlockMusic();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.getSnapshot().status, 'blocked');
+  assert.equal(player.getSnapshot().playing, false);
+  assert.equal(media.paused, true);
+  assert.equal(events.includes('playing'), false);
+  assert.equal(requests.length, 0);
+  assert.equal(ctx.sources.length, 0);
+  ctx.resume = resume;
+  player.startMusic();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.getSnapshot().status, 'playing');
+  assert.equal(media.paused, false);
+  media.dispose();
+});
+
+test('resuming a loaded player requires a running context even if resume resolves', async () => {
+  const { ctx, media, events } = engine();
+  await media.play();
+  media.pause();
+  const resume = ctx.resume.bind(ctx);
+  ctx.resume = async () => {};
+  await assert.rejects(media.play(), { name: 'NotAllowedError' });
+  assert.equal(media.paused, true);
+  assert.equal(events.filter(e => e === 'playing').length, 1);
+  ctx.resume = resume;
+  await media.play();
+  assert.equal(media.paused, false);
+  media.dispose();
+});
+
 test('a pause during loading aborts the play (AbortError) instead of starting later', async () => {
   const { ctx, media } = engine();
   const pending = media.play();
