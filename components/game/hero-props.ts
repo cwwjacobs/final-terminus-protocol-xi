@@ -45,7 +45,7 @@ function attach(model: THREE.Object3D, bone: string, build: (group: THREE.Group,
   return group;
 }
 
-export function createHeroProps(id: string, model: THREE.Object3D): HeroProps | null {
+export function createHeroProps(id: string, model: THREE.Object3D, pose: 'procedural' | 'kaykit' = 'procedural'): HeroProps | null {
   if (!['heracles', 'dolos', 'hecate', 'ariadne'].includes(id)) return null;
   const owned: Owned = { geometries: new Set(), materials: new Set() };
   const mats = palette();
@@ -74,14 +74,14 @@ export function createHeroProps(id: string, model: THREE.Object3D): HeroProps | 
       break;
     }
     case 'dolos': {
-      // Recurve bow in the left hand; the draw motion pulls the right hand back.
+      // The KayKit release and the procedural pose use different wrist axes.
       add(attach(model, 'hand_L', (_, part) => {
         const curve = new THREE.QuadraticBezierCurve3(new THREE.Vector3(0, -.7, 0), new THREE.Vector3(0, 0, .2), new THREE.Vector3(0, .7, 0));
         part(new THREE.TubeGeometry(curve, 24, .018, 7, false), mats.wood);
         part(new THREE.CylinderGeometry(.028, .028, .2, 8), mats.dark);
         part(new THREE.CylinderGeometry(.004, .004, 1.36, 4), mats.string, 0, 0, -.05);
         for (const y of [-.71, .71]) part(new THREE.SphereGeometry(.028, 8, 6), mats.bronze, 0, y, 0);
-      }, owned));
+      }, owned, pose === 'kaykit' ? { rotation: [Math.PI / 2, 0, 0] } : {}));
       break;
     }
     case 'hecate': {

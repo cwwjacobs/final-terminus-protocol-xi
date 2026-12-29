@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import type { Action, GameState } from '@/game/types';
 import { ARENA_RADIUS, BURST_WINDOW, CONE_HALF_ANGLE, MAGIC } from '@/game/content';
 import { ActorAssets, animateActor, createActor, createCrownResonance, type ActorRig } from './actors';
-import { HeroAssetCache, type HeroVisual } from './hero-assets';
+import { HeroAssetCache, sceneAnimationOptions, type HeroVisual } from './hero-assets';
 import { activeBurst } from './combat-feedback';
 import Icon from './Icon';
 import { roleIcon } from './icons';
@@ -259,7 +259,7 @@ export default function Scene(props: SceneProps) {
       rigs[i].root.add(marker.root); rigs[i].marker.visible = false; return marker;
     });
     const statusCues = createStatusCues(rigs, props.quality);
-    const heroCache = new HeroAssetCache();
+    const heroCache = new HeroAssetCache(undefined, sceneAnimationOptions(window.location.search));
     const heroVisuals: (HeroVisual | null)[] = rigs.map(() => null);
     const bossRig = createCrownResonance(assets); scene.add(bossRig.root);
     const divine = createDivinePresentation(scene, rigs, props.quality);

@@ -285,7 +285,7 @@ function createVisual(id: string, asset: HeroAssetSource, resources: AssetResour
     if (id === 'bacchus') combat = createBacchusCombat(model, object, mixer, asset.animations.find(clip => clip.name.toLowerCase() === 'idle'));
     else {
       if (library.size === 0) bodyMotion = createHeroMotion(id, model, mixer, asset.animations.find(clip => clip.name.toLowerCase() === 'idle'));
-      if (bodyMotion || library.size > 0) props = createHeroProps(id, model);
+      if (bodyMotion || library.size > 0) props = createHeroProps(id, model, library.size > 0 ? 'kaykit' : 'procedural');
     }
     regalia = createHeroRegalia(id, model);
     divinity = createHeroDivinity(id, model, divineAnatomy);
@@ -318,6 +318,11 @@ export interface HeroAssetCacheOptions {
   /** Runtime reuses the cached Bacchus anatomy on Heracles's own skeleton for
    * Zeus. Custom loaders opt in explicitly when supplying real indexed skins. */
   divineAnatomy?: boolean;
+}
+
+/** The live scene keeps signature choreography unless this URL requests the preview. */
+export function sceneAnimationOptions(search: string): HeroAssetCacheOptions {
+  return new URLSearchParams(search).get('animations') === 'kaykit' ? {} : { library: false };
 }
 
 /** Index a loaded library by clip name. Names are unique per file by construction.

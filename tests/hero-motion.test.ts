@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
-import { HeroAssetCache, type HeroAssetSource, type HeroVisual } from '../components/game/hero-assets.ts';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { HeroAssetCache, sceneAnimationOptions, type HeroAssetSource, type HeroVisual } from '../components/game/hero-assets.ts';
 import { createHeroMotionClips } from '../components/game/hero-motion.ts';
 import { presentationContact } from '../components/game/presentation-cues.ts';
 import type { CombatCue } from '../components/game/bacchus-combat.ts';
@@ -181,5 +182,34 @@ test('dying from a moving pose freezes the real legs while the upper-body fall c
     for (let i = 0; i < 10; i++) actor.update(1 / 60, 3, true, 0);
     assert.ok(foot.quaternion.angleTo(before) > .001, `${id}: walk resumes after revival`);
     cache.dispose();
+  }
+});
+
+test('only the KayKit preview loads the real clips and changes the bow grip', async () => {
+  for (const search of ['', '?animations=other', '?mode=test&animations=kaykit']) {
+    const preview = search.includes('kaykit');
+    let requests = 0;
+    const cache = new HeroAssetCache(async () => realRig('dolos'), {
+      library: async () => {
+        requests++;
+        const data = readFileSync(new URL('../public/assets/animations/hero-animations.glb', import.meta.url));
+        return new GLTFLoader().parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), '');
+      },
+      ...sceneAnimationOptions(search),
+    });
+    try {
+      const actor = await cache.load('dolos');
+      assert.equal(requests, preview ? 1 : 0);
+      const bow = actor.object.getObjectByName('prop:hand_L');
+      assert.ok(bow);
+      assert.equal(bow.rotation.x, preview ? Math.PI / 2 : 0);
+      assert.equal(bow.rotation.z, preview ? 0 : Math.PI / 2);
+      const cue = { kind: 'auto', text: '' } as const;
+      const delay = actor.playCombat(cue);
+      if (!preview) assert.equal(delay, presentationContact(cue, 'dolos'));
+      else assert.ok(delay > 0);
+      advance(actor, .3);
+      finite(actor.object);
+    } finally { cache.dispose(); }
   }
 });
