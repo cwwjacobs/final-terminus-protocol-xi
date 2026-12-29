@@ -1,6 +1,14 @@
 # Hero animation pipeline
 
-Status, 24 October 2026: **real retargeted clips from KayKit Character Animations 1.1, library enabled, no interim stand-ins.** `public/assets/animations/hero-animations.glb` holds eighteen clips retargeted from the KayKit medium rig onto the hero rig against each file's `T-Pose`; the receipt says `"placeholder": false` with an empty `interim` list and a SHA-256 per source file, so `HeroAssetCache` loads the library and attaches the props by default. Verified in headless Chromium on the painted rigs: Dolos's `Ranged_Bow_Release` with the bow standing vertical in the left hand, Heracles's two-handed swings and Arc Cleave spin with spear and shield, Hecate casting with the orbital staff, trusts animating in combat, run cycle. Rendered on real hardware: not yet.
+Status, 25 October 2026: **all five painted heroes now use active code-authored upper-body combat motions.** Their original GLBs, skins, idle/walk clips, feet and kernel-owned position remain intact. `hero-motion.ts` fits Heracles, Dolos, Hecate and Ariadne to their own bone lengths by sampling the shipped idle and baking rotation-only arm/spine poses. `bacchus-combat.ts` keeps Bacchus's two-hand polearm solver. These motions do not depend on a generated asset service or the shared animation library.
+
+The game keeps the current choreography and signature moves by default. To preview the eighteen retargeted KayKit 1.1 clips, load the game with `?animations=kaykit` in the URL. Remove the parameter and reload to return to the normal moves. This setting lasts only for that URL. The standard scene never requests the library.
+
+The default animation cache accepts the real library because its receipt records `placeholder: false`, an empty `interim` list and source hashes. The scene explicitly disables the library outside preview. A failed load falls back to the current moves, including their original bow grip. Each hero uses a single animation layer for its arms. Bacchus retains the two-hand solver in both modes.
+
+The actual shipped rig data is covered by automated pose/attachment tests, including Bacchus grip distance, finite transforms, distinct contacts, independent instances, root/feet preservation, death/revival and disposal. These are numerical rig checks, not rendered skin, grip or device approval. The available cloud preview has WebGL disabled, so this pass could not perform rendered 3D review.
+
+## Clip sources
 
 Sources (kept out of the repo under `work/animation-sources/`, hashes in the receipt). Both are CC0; neither needs attribution, both creators take tips.
 
@@ -42,31 +50,39 @@ The clip list must stay equal to `referencedClips()` in `role-animation.ts`; `te
 
 The receipt lists every clip with its source file, source clip, frame count, seconds, bone coverage and reference, plus the output's byte size and SHA-256. `tests/animation-library.test.ts` checks the receipt against the file and that every clip the role map references exists and drives all 22 joints.
 
-## Runtime
+## Active runtime
 
 | File | Role |
 | --- | --- |
-| `components/game/role-animation.ts` | Pure. Event → action key (`auto`, `weapon:<id>`, `magic`, `burst`, `heal`, `provoke`, `guard`, `dodge`, `revelry`, `hit`, `down`), per-role clip, contact time, body mask, playback rate. Signature actions are deliberately unmapped until they have dedicated choreography. |
-| `components/game/action-layer.ts` | Blends the hero's own idle/walk, the library run loop and one-shot actions on one mixer. Locomotion is split into lower/upper halves so an upper-body action (attacks, casts) leaves the legs on locomotion and a full-body action (hit, dodge, death) takes everything, with weights that sum to one per bone. Death holds its last frame and ignores trailing hits. |
-| `components/game/hero-props.ts` | Procedural spear + shield (Heracles), bow (Dolos), orbital staff (Hecate), thread staff (Ariadne), attached to hand/forearm bones so library clips carry them. Bacchus keeps `bacchus-combat.ts`, whose two-hand grip solver and polearm pose bones are reserved from the library. |
-| `components/game/hero-assets.ts` | Gates placeholder playback, loads an enabled library once per cache, indexes clips (scale tracks and non-hips translations dropped), builds the layer and props per visual. A disabled, missing or failing library keeps existing hero presentation. |
-| `Scene.tsx` | Forwards authoritative events to the actor's visual; ordinary impacts may use the returned contact delay. The existing `immediateImpact()` rule preserves scheduled multihit/sequence feedback timing. The `down` event also reaches a fallen actor so a future death clip can play. |
+| `components/game/presentation-cues.ts` | Resolves authoritative identity/element and shared contact times. Signature source takes priority over ordinary attacks; shield break never re-casts Aegis. |
+| `components/game/hero-motion.ts` | Fits upper-body poses to each real rig, bakes quaternion-only tracks, blends actions with a ready pose and leaves lower-body/root channels on original locomotion. An incomplete rig retains the safe existing fallback. |
+| `components/game/bacchus-combat.ts` | Two-hand thyrsus grip, separate auto/Cleave/Pierce/Resonance, short per-contact Critical Dash accents, Revelry/guard/dodge/hit gestures and a transient strike trail. |
+| `components/game/hero-props.ts` | Club and forearm shield (Heracles), recurve bow (Dolos), orbital staff (Hecate), thread staff (Ariadne), attached to the active bone motions. Props are visual only and owned/disposed by each hero instance. |
+| `components/game/hero-assets.ts` | Owns independent skeletons, materials, mixers and actions, selects active motion or the requested library, resets on revival and exposes world-space hand/weapon anchors through `getAnchor()`. |
+| `Scene.tsx` | Feeds authoritative events to visual motion and effects. Ordinary actions share contact delays; scheduled signature hits and support effects remain immediate. Combat state, damage, TP, recovery and cooldowns are unchanged by animation. |
+
+Heracles raises and sweeps a club while carrying his shield; Pierce thrusts forward and Resonance comes down from a raised wind-up. Dolos draws/releases the bow and gets a short release for each Split Volley contact. Hecate has different Fire, Ice and Lightning release silhouettes and a Rapid Weave opening gesture; subsequent elemental casts can interrupt recovery. Ariadne has Restore, Aegis, Shimmer Wave and Mending Thread arm gestures. Guard, dodge, hit and death/revival accents are available on the active heroes. Death adds a group fall with a held upper-body pose; it is not a newly authored full-body falling clip.
+
+Split Volley and Critical Dash deduplicate `sequenceId`/`hitIndex` contacts and play short accents rather than restarting an entire sequence. Aegis recipient events produce one caster gesture. Mending Thread heal ticks and Shimmer Wave recipient heals do not restart their activation gesture. Effects on recipients are handled separately by the presentation layer.
+
+Shared contact seconds are: Bacchus auto `.27`, Cleave `.43`, Pierce `.30`, Resonance `.48`; other heroes auto `.20`, Cleave `.36`, Pierce `.28`, Resonance `.44`; elemental spells `.30`, Elemental Shot `.20`. Signature and support feedback stays immediate. These delays are visual scheduling only; there is no pre-cast channeling period in the combat simulation.
+
+## Retargeted preview
+
+`role-animation.ts` maps ordinary events to library clips. `action-layer.ts` blends upper and lower body actions. Critical Dash, Split Volley, Rapid Weave and Aegis do not have equivalent clips in this preview. The live game keeps their existing sequencing. The preview changes presentation only.
 
 Contact times in the role map: measured on the retargeted rig as the frame of peak right-hand reach where that is the strike (Ranged_Bow_Release 0.27 s, Ranged_Bow_Release_Up 0.13 s, Melee_2H_Attack_Stab 0.80 s, Melee_2H_Attack_Chop 0.80 s, Melee_2H_Attack_Spin 1.5 s, Melee_Block 0.43 s, Skeletons_Taunt 0.47 s, Cheering 0.67 s), and chosen by eye for Slice (0.45 s of 1.10 s) and the magic shoots (0.30 s), where reach does not mark the moment. Re-measure when a clip changes; the probe is a dozen lines of bpy (sample each clip at 30 Hz on the retargeted armature, report the frame of max horizontal |hand_R − hips|).
 
-## What to review before activating real animations
+Before making the preview the default, complete these checks.
 
-1. Done: receipt is `placeholder: false`, `interim: []`, per-source SHA-256. `Ranged_Bow_Draw` and `Ranged_Bow_Aiming_Idle` exist in the pack but are unused until a draw→release sequence is sequenced with the signature-ability work.
-2. In the browser, per hero: run cycle at speed (foot slide), hit reaction, death pose, each weaponskill, Hecate cast, Ariadne heal, Dolos draw/release with the bow in the left hand, Heracles's shield position on `forearm_L` and spear grip. Check hip translation/grounding across the different proportions, root motion, shoulder motion and contact frames. Fit and verify the longer-armed heroes individually.
-3. Bacchus: the library drives only his legs/hips and head; confirm hit and dodge read correctly under the polearm pose, and decide whether his auto/weaponskills move to library clips with the grip solver generalized over them.
-4. Add dedicated mappings and choreography for Critical Dash (three timed contacts and return to origin), Split Volley (multiple contacts), Rapid Weave (rapid elemental cast/release cycle), and Aegis (party shield activation and one-hit break). Use authoritative `source`, `sequenceId` and `hitIndex` metadata where available; do not infer these actions from display text or restart a full ability on every hit. Preserve kernel-owned movement, damage, TP and cooldown timing.
-5. Reduced motion is unchanged: clips still play when enabled; only HUD motion is reduced. Check rendered 3D, reduced motion and performance on real devices before activation.
+1. Verify the receipt and clip coverage after each export. Run the Blender self-test and the repository tests.
+2. Review every hero in a WebGL-enabled browser: body deformation, shoulder/elbow limits, club grip, shield face, bow draw, staff orientation, foot sliding and contact frames across differing proportions. Imported bind-pose offsets must not be compounded with idle rotations.
+3. Preserve Bacchus's two-hand constraint or provide an equivalent fitted grip. Review incoming hit/dodge/death actions against his reserved upper-body bones.
+4. Preserve signature semantics and add equivalent real library choreography before switching away from the active implementation. Sequence movement and hit times remain kernel-owned.
+5. Check reduced-motion handling and performance on actual devices. The library and procedural motions must not both own the same bone tracks.
 
-## Not done here
+## Validation and limits
 
-- Two-hand grip fitting for Heracles's spear during 2H clips (the thyrsus solver is Bacchus-only). Expect the off hand to float off the shaft until `bacchus-combat.ts`'s `arm()` fit is lifted into a shared post-mixer pass.
-- Directional strafe selection: the library declares left/right clips, but the runtime currently receives only scalar speed and uses the forward run loop.
-- Dedicated signature-ability animations, element-distinct releases, shield break, boss cast/impact and phase-transition effects. Existing gameplay markers and effects remain in place.
-- Cast charge/release effects and element particles (`Spell_Simple_Enter` → loop → `Shoot` with emitters); real channeling in the kernel.
-- Boss skin pass.
-- Physical-device and performance checks; the library adds one mixer action set per hero and no per-frame allocation.
+`tests/hero-motion.test.ts` parses all five actual GLBs without texture decoding and tests active motion, distinct weapon/spell contact positions, finite transforms, unchanged root/feet, signature deduplication, support tick handling, reset/death/revival, restoration of source bones and resource disposal. `tests/bacchus-animation.test.ts` retains the original grip/locomotion regression tests; the new test also checks Pierce, Resonance and Critical Dash remain within the existing 8.5 cm support-hand gap bound. `tests/hero-assets.test.ts` and `tests/animation-library.test.ts` retain sharing, fallback and placeholder gating checks.
+
+The default motions are code-authored first-pass choreography, not motion capture or artist-finished retargets. The bow string is a static prop; draw/release currently comes from the shoulder, elbow and hand motion. There is no directional strafing selector, full-body authored dodge/death, boss skeletal pass or new kernel channeling. Skeleton/anchor tests cannot prove the final painted skin, shield facing, weapon silhouette, camera readability or GPU performance. Those still need a WebGL-enabled rendered review.

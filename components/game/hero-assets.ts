@@ -4,6 +4,9 @@ import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { bacchusLocomotionClip, BACCHUS_POSE_BONES, bacchusStrike, createBacchusCombat, type CombatCue } from './bacchus-combat.ts';
 import { ActionLayer } from './action-layer.ts';
 import { createHeroProps, type HeroProps } from './hero-props.ts';
+import { createHeroRegalia, type HeroRegalia } from './hero-regalia.ts';
+import { createHeroDivinity, type HeroDivinity } from './hero-divinity.ts';
+import { createHeroMotion, heroLocomotionClip } from './hero-motion.ts';
 import { PARTY } from '../../game/content.ts';
 import type { Role } from '../../game/types.ts';
 import animationReceipt from '../../public/assets/animations/hero-animations.json' with { type: 'json' };
@@ -29,7 +32,11 @@ export interface HeroVisual {
   update(dt: number, speed: number, alive: boolean, attack: number): void;
   /** Returns the presentation-only delay until a strike's visual impact. */
   playCombat(cue: CombatCue): number;
+  /** Copy a real skeleton/weapon attachment position in world space. */
+  getAnchor(kind: 'hand' | 'weapon', out: THREE.Vector3): boolean;
   resetCombat(): void;
+  /** Son of Zeus keeps Heracles's controlled skeleton and fitted skinned anatomy. */
+  setDivineForm?(active: boolean): void;
   setWireframe(value: boolean): void;
   dispose(): void;
 }
@@ -119,7 +126,7 @@ class AssetResources {
 }
 
 function createVisual(id: string, asset: HeroAssetSource, resources: AssetResources,
-  onDispose: (visual: HeroVisual) => void, library: AnimationLibrary = EMPTY_LIBRARY): HeroVisual {
+  onDispose: (visual: HeroVisual) => void, library: AnimationLibrary = EMPTY_LIBRARY, divineAnatomy?: THREE.Object3D): HeroVisual {
   const role: Role = PARTY.find(member => member.id === id)?.role ?? 'vanguard';
   const object = new THREE.Group();
   object.name = `hero:${id}`;
@@ -132,10 +139,16 @@ function createVisual(id: string, asset: HeroAssetSource, resources: AssetResour
   const skeletons = new Set<THREE.Skeleton>();
   let mixer: THREE.AnimationMixer | undefined;
   let combat: ReturnType<typeof createBacchusCombat> = null;
+  let bodyMotion: ReturnType<typeof createHeroMotion> = null;
   let layer: ActionLayer | undefined;
   let props: HeroProps | null = null;
+  let regalia: HeroRegalia | null = null;
+  let divinity: HeroDivinity | null = null;
+  let divineForm = false;
+  let formProps: THREE.Object3D[] = [];
   let disposed = false;
   let aliveBefore = true;
+  const anchors = new Map<'hand' | 'weapon', THREE.Object3D | undefined>();
   let moving = false;
   let walkWeight = 0;
   let idle: THREE.AnimationAction | undefined;
@@ -151,8 +164,16 @@ function createVisual(id: string, asset: HeroAssetSource, resources: AssetResour
     update(dt, speed, alive, attack) {
       if (disposed || !Number.isFinite(dt) || dt <= 0) return;
       const delta = Math.min(dt, .25);
+      regalia?.update(attack, alive);
+      divinity?.update(attack, alive);
       if (!alive) {
-        if (aliveBefore) combat?.stop();
+        if (aliveBefore) {
+          combat?.stop();
+          // The upper-body fall can keep advancing without walking in place
+          // underneath it. resetActions() resumes both loops on revival.
+          if (idle) idle.paused = true;
+          if (walk) walk.paused = true;
+        }
         aliveBefore = false;
         motion.rotation.x = 0;
         if (layer?.holding) {
@@ -161,6 +182,10 @@ function createVisual(id: string, asset: HeroAssetSource, resources: AssetResour
           motion.rotation.z = THREE.MathUtils.damp(motion.rotation.z, 0, 8, delta);
           return;
         }
+        if (bodyMotion) {
+          if (!bodyMotion.holding) bodyMotion.play({ kind: 'down', text: '' });
+          bodyMotion.beforeUpdate(delta);mixer?.update(delta);
+        }
         // Freeze the imported pose; do not write over authored bone channels.
         motion.rotation.z = THREE.MathUtils.damp(motion.rotation.z, Math.PI * .46, 8, delta);
         return;
@@ -168,7 +193,7 @@ function createVisual(id: string, asset: HeroAssetSource, resources: AssetResour
       motion.rotation.z = THREE.MathUtils.damp(motion.rotation.z, 0, 8, delta);
       const velocity = Number.isFinite(speed) ? Math.max(0, speed) : 0;
       moving = moving ? velocity > .08 : velocity > .2;
-      if (!aliveBefore) { resetActions(); combat?.reset(); layer?.reset(); aliveBefore = true; }
+      if (!aliveBefore) { resetActions(); combat?.reset(); bodyMotion?.reset(); layer?.reset(); aliveBefore = true; }
       if (layer) layer.update(delta, velocity, moving);
       else {
         const targetWeight = moving && walk ? 1 : 0;
@@ -178,31 +203,54 @@ function createVisual(id: string, asset: HeroAssetSource, resources: AssetResour
         walk?.setEffectiveTimeScale(THREE.MathUtils.clamp(velocity / 3, .65, 1.65));
       }
       combat?.beforeUpdate(delta);
+      bodyMotion?.beforeUpdate(delta);
       mixer?.update(delta);
       combat?.afterUpdate(delta);
       // A small group-level accent, not an authored strike or weapon animation.
       const pulse = Number.isFinite(attack) ? THREE.MathUtils.clamp(attack, 0, 1) : 0;
-      motion.rotation.x = combat ? 0 : -.045 * Math.sin(pulse * Math.PI);
+      motion.rotation.x = combat || bodyMotion ? 0 : -.045 * Math.sin(pulse * Math.PI);
     },
     playCombat(cue) {
       if (disposed) return 0;
       // The death clip is the one action a fallen actor still plays.
       if (!aliveBefore && cue.kind !== 'down') return 0;
-      if (combat && bacchusStrike(cue)) return combat.play(cue);
+      if (combat && (bacchusStrike(cue) || !layer)) return combat.play(cue);
+      if (bodyMotion) return bodyMotion.play(cue);
       return layer?.play(cue) ?? 0;
     },
-    resetCombat() { if (!disposed) { combat?.reset(); layer?.reset(); } },
+    getAnchor(kind, out) {
+      if (disposed) return false;
+      if (!anchors.has(kind)) anchors.set(kind, kind === 'weapon'
+        ? model.getObjectByName(id === 'bacchus' ? 'bacchus-thyrsus' : 'hero-weapon-tip')
+        : model.getObjectByName(id === 'dolos' ? 'hand_L' : 'hand_R'));
+      const node = anchors.get(kind);
+      if (!node) return false;
+      // Refresh only this attachment's ancestor chain. Updating every hero
+      // mesh for each hand/trail sample repeats the whole skeleton traversal.
+      node.updateWorldMatrix(true, false);
+      if (kind === 'weapon' && id === 'bacchus') out.set(0, 1.72, 0).applyMatrix4(node.matrixWorld);
+      else out.setFromMatrixPosition(node.matrixWorld);
+      return Number.isFinite(out.x) && Number.isFinite(out.y) && Number.isFinite(out.z);
+    },
+    resetCombat() { if (!disposed) { combat?.reset(); bodyMotion?.reset(); layer?.reset(); regalia?.reset(); divinity?.reset(); } },
+    setDivineForm(active) {
+      if (disposed || !divinity || divineForm === active) return;
+      divineForm = active; divinity.setActive(active); regalia?.setVisible(!active);
+      // Keep the real body, head and skeleton. Only the normal club and shield
+      // attachments give way to the lightning form's unarmed casting gestures.
+      formProps.forEach(prop => { prop.visible = !active; });
+    },
     setWireframe(value) {
       if (disposed) return;
       materials.forEach(material => {
         if ('wireframe' in material) (material as THREE.MeshStandardMaterial).wireframe = value;
       });
-      combat?.setWireframe(value); props?.setWireframe(value);
+      combat?.setWireframe(value); props?.setWireframe(value); regalia?.setWireframe(value); divinity?.setWireframe(value);
     },
     dispose() {
       if (disposed) return;
       disposed = true;
-      combat?.dispose(); layer?.dispose(); props?.dispose();
+      divinity?.dispose(); regalia?.dispose(); combat?.dispose(); bodyMotion?.dispose(); layer?.dispose(); props?.dispose();
       mixer?.stopAllAction();
       mixer?.uncacheRoot(model);
       object.removeFromParent();
@@ -235,13 +283,19 @@ function createVisual(id: string, asset: HeroAssetSource, resources: AssetResour
     Object.defineProperty(visual, 'labelHeight', { value: labelHeight, enumerable: true });
     mixer = new THREE.AnimationMixer(model);
     if (id === 'bacchus') combat = createBacchusCombat(model, object, mixer, asset.animations.find(clip => clip.name.toLowerCase() === 'idle'));
-    else if (library.size > 0) props = createHeroProps(id, model);
+    else {
+      if (library.size === 0) bodyMotion = createHeroMotion(id, model, mixer, asset.animations.find(clip => clip.name.toLowerCase() === 'idle'));
+      if (bodyMotion || library.size > 0) props = createHeroProps(id, model, library.size > 0 ? 'kaykit' : 'procedural');
+    }
+    regalia = createHeroRegalia(id, model);
+    divinity = createHeroDivinity(id, model, divineAnatomy);
+    formProps = divinity ? ['prop:hand_R', 'prop:forearm_L'].map(name => model.getObjectByName(name)).filter((node): node is THREE.Object3D => !!node) : [];
     if (library.size > 0) {
       // The shared library owns locomotion blending and one-shot actions. Bacchus's
       // polearm layer keeps its bones; the library may only move the rest of him.
       layer = new ActionLayer(mixer, role, asset.animations, library, { reserved: combat ? BACCHUS_POSE_BONES : [] });
     } else {
-      const locomotion = combat ? asset.animations.map(bacchusLocomotionClip) : asset.animations;
+      const locomotion = combat ? asset.animations.map(bacchusLocomotionClip) : bodyMotion ? asset.animations.map(heroLocomotionClip) : asset.animations;
       const idleClip = locomotion.find(clip => clip.name.toLowerCase() === 'idle');
       const walkClip = locomotion.find(clip => clip.name.toLowerCase() === 'walk');
       idle = idleClip ? mixer.clipAction(idleClip) : undefined;
@@ -261,6 +315,14 @@ export interface HeroAssetCacheOptions {
   library?: HeroAssetLoader | false;
   /** Explicit test/preview opt-in. Unfinished clips and their props stay off in the game. */
   allowPlaceholderLibrary?: boolean;
+  /** Runtime reuses the cached Bacchus anatomy on Heracles's own skeleton for
+   * Zeus. Custom loaders opt in explicitly when supplying real indexed skins. */
+  divineAnatomy?: boolean;
+}
+
+/** The live scene keeps signature choreography unless this URL requests the preview. */
+export function sceneAnimationOptions(search: string): HeroAssetCacheOptions {
+  return new URLSearchParams(search).get('animations') === 'kaykit' ? {} : { library: false };
 }
 
 /** Index a loaded library by clip name. Names are unique per file by construction.
@@ -282,10 +344,12 @@ export class HeroAssetCache {
   private readonly visuals = new Set<HeroVisual>();
   private readonly resources = new AssetResources();
   private disposed = false;
+  private readonly divineAnatomy: boolean;
 
   constructor(loader?: HeroAssetLoader, options: HeroAssetCacheOptions = {}) {
     const gltfLoader = loader && options.library ? undefined : new GLTFLoader();
     this.loader = loader ?? (url => gltfLoader!.loadAsync(url));
+    this.divineAnatomy = options.divineAnatomy ?? !loader;
     const enabled = animationReceipt.placeholder === false || options.allowPlaceholderLibrary === true;
     this.libraryLoader = !enabled || options.library === false ? null
       : options.library ?? (loader ? null : url => gltfLoader!.loadAsync(url));
@@ -311,9 +375,7 @@ export class HeroAssetCache {
     return this.library;
   }
 
-  async load(id: string): Promise<HeroVisual> {
-    if (this.disposed) throw new Error('Hero asset cache is disposed');
-    if (!Object.hasOwn(HERO_ASSET_MANIFEST, id)) throw new Error(`Unknown hero asset: ${id}`);
+  private requestAsset(id: string) {
     let pending = this.requests.get(id);
     if (!pending) {
       pending = Promise.resolve().then(() => {
@@ -330,10 +392,17 @@ export class HeroAssetCache {
         });
       this.requests.set(id, pending);
     }
-    const [asset, library] = await Promise.all([pending, this.loadLibrary()]);
+    return pending;
+  }
+
+  async load(id: string): Promise<HeroVisual> {
+    if (this.disposed) throw new Error('Hero asset cache is disposed');
+    if (!Object.hasOwn(HERO_ASSET_MANIFEST, id)) throw new Error(`Unknown hero asset: ${id}`);
+    const pending = this.requestAsset(id);
+    const [asset, library, anatomy] = await Promise.all([pending, this.loadLibrary(), id === 'heracles' && this.divineAnatomy ? this.requestAsset('bacchus').catch(() => undefined) : undefined]);
     if (this.disposed) throw new Error('Hero asset cache is disposed');
     try {
-      const visual = createVisual(id, asset, this.resources, instance => this.visuals.delete(instance), library);
+      const visual = createVisual(id, asset, this.resources, instance => this.visuals.delete(instance), library, anatomy?.scene);
       this.visuals.add(visual);
       return visual;
     } catch (error) {

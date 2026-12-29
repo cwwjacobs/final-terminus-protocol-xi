@@ -38,8 +38,7 @@ export function combatNumber(event: CombatEvent, state: GameState): CombatNumber
   if (typeof event.value !== 'number' || !Number.isFinite(event.value) || event.value <= 0) return null;
   const amount = event.value > 999_999 ? '999,999+' : Math.round(event.value).toLocaleString('en-US');
   if (['auto', 'weapon', 'magic', 'chain', 'burst'].includes(event.kind)) {
-    const physical = event.kind === 'auto' || event.kind === 'weapon';
-    const tone = event.kind === 'burst' ? 'burst' : event.kind === 'chain' ? 'chain' : physical && event.critical === true ? 'critical' : 'damage';
+    const tone = event.kind === 'burst' ? 'burst' : event.kind === 'chain' ? 'chain' : event.critical === true ? 'critical' : 'damage';
     return { id: event.id, target: 'boss', text: `${tone === 'burst' ? '✦ ' : tone === 'chain' ? '◇ ' : ''}${amount}`, tone };
   }
   const target = event.kind === 'heal' ? event.target : event.kind === 'hit' ? event.actor : undefined;
@@ -50,7 +49,7 @@ export function combatNumber(event: CombatEvent, state: GameState): CombatNumber
 /** A scheduled impact already has an authoritative hit time. Replaying a
  * generic weapon animation must not defer or merge its individual numbers. */
 export function immediateImpact(event: CombatEvent): boolean {
-  return event.source === 'criticalDash' || event.source === 'splitVolley' || event.kind === 'shield';
+  return event.kind.startsWith('static_') || event.source === 'shimmerWave' || event.source === 'mendingThread' || event.source === 'criticalDash' || event.source === 'splitVolley' || event.kind === 'shield';
 }
 
 /** State owns the persistent aura. Receiving a log entry never grants a local

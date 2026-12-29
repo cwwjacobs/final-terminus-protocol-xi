@@ -14,9 +14,6 @@ function combat(seed?: number) {
   state.boss.attackTimer = state.boss.specialTimer = 10000;
   return state;
 }
-function advance(state: GameState, seconds: number) {
-  while (seconds > 1e-8) { const dt = Math.min(30, seconds); stepGame(state, dt); seconds -= dt; }
-}
 function pulse(state: GameState, amountOfPulses = 1) {
   state.boss.cast = { name: 'Terminal Echo', abilityId: 'terminalEcho', kind: 'raid', remaining: .05, total: 4, pulses: amountOfPulses, x: 0, z: -4, radius: 100, angle: 0 };
   stepGame(state, .05);
@@ -67,14 +64,14 @@ test('Critical Dash lands exactly three guaranteed 2× hits, earns TP, pauses au
   stepGame(s, 1.2);
   const hits = s.events.filter(e => e.source === 'criticalDash' && e.kind === 'weapon');
   assert.equal(hits.length, 3);
-  assert.deepEqual(hits.map(e => e.value), [224, 224, 224]);
+  assert.deepEqual(hits.map(e => e.value), [302, 302, 302]);
   assert.deepEqual(hits.map(e => e.hitIndex), [0, 1, 2]);
   assert.ok(hits.every(e => e.sequenceId === 1));
   assert.ok(hits.every(e => e.critical));
   assert.deepEqual(hits.map(e => e.time), [.2, .6000000000000001, 1]);
   assert.deepEqual([a.x, a.z], origin);
   assert.equal(a.attackTimer, .7);
-  assert.equal(a.tp, 720);
+  assert.equal(a.tp, 1320);
   assert.equal(a.sequence, null);
   assert.equal(s.rng, rng, 'guaranteed criticals do not consume RNG');
   assert.equal(s.chain, null);
@@ -97,12 +94,12 @@ test('Dash remains vulnerable, dodge cancels future hits and actor death cancels
 test('Pierce → Split Volley from zero TP → Resonance performs one permitted self Distortion chain', () => {
   const s = combat(); const a = s.party[2]; a.tp = 1000;
   assert.equal(applyAction(s, 2, { type: 'weapon', id: 'pierce' }).ok, true);
-  assert.equal(a.tp, 0);
+  assert.equal(a.tp, 200);
   stepGame(s, .5);
   assert.equal(applyAction(s, 2, { type: 'splitVolley' }).ok, true);
   stepGame(s, 1.05);
   assert.equal(s.events.filter(e => e.source === 'splitVolley' && e.kind === 'weapon').length, 5);
-  assert.equal(a.tp, 1250);
+  assert.equal(a.tp, 1450);
   assert.equal(s.chain?.weapon, 'pierce', 'arrows cannot replace the opener');
   assert.equal(applyAction(s, 2, { type: 'weapon', id: 'resonance' }).ok, true);
   assert.equal(s.chain?.property, 'Distortion'); assert.equal(s.burst?.element, 'ice');
@@ -185,7 +182,7 @@ test('Aegis covers living allies in range, blocks exactly one hit and preserves 
   pulse(s, 2);
   assert.equal(a.hp, hp); assert.equal(a.tp, tp); assert.equal(a.ce, ce); assert.equal(a.revelryStacks, 3); assert.equal(a.shieldCharges, 0);
   stepGame(s, 1);
-  assert.equal(a.hp, hp - 300); assert.equal(a.tp, tp + 45); assert.equal(a.revelryStacks, 0);
+  assert.equal(a.hp, hp - 315); assert.equal(a.tp, tp + 45); assert.equal(a.revelryStacks, 0);
 });
 
 test('evasion precedes Aegis and Coherence Collapse bypasses both and clears windows', () => {
@@ -213,11 +210,11 @@ test('Restore explicit target overrides automatic triage and invalid selections 
   applyAction(s, 4, { type: 'heal' }); assert.equal(s.events.at(-1)?.target, 1);
 });
 
-test('Heracles receives 10% physical mitigation and generates 30% extra enmity', () => {
+test('Heracles receives 10% physical mitigation and generates 150% extra normal-form enmity', () => {
   const s = combat(); applyAction(s, 1, { type: 'provoke' });
-  assert.equal(s.party[1].ce, 390); assert.equal(s.party[1].ve, 3640);
+  assert.equal(s.party[1].ce, 750); assert.equal(s.party[1].ve, 7000);
   s.boss.attackTimer = 0; stepGame(s, .05);
-  assert.equal(s.party[1].maxHp - s.party[1].hp, 162);
+  assert.equal(s.party[1].maxHp - s.party[1].hp, Math.round(155 * 1.05 * .9));
 });
 
 test('Decree locks one ally, respects physical mitigation and fizzles when that ally has died', () => {
@@ -226,7 +223,7 @@ test('Decree locks one ally, respects physical mitigation and fizzles when that 
     s.boss.cast = { name: "Regent's Decree", abilityId: 'regentsDecree', kind: 'circle', target: 1, remaining: .05, total: 3, x: 0, z: -1, radius: 0, angle: 0 };
     if (dead) s.party[1].hp = 0;
     stepGame(s, .05);
-    assert.equal(s.party[1].hp, dead ? 0 : before[1] - 900);
+    assert.equal(s.party[1].hp, dead ? 0 : before[1] - 945);
     assert.equal(s.party[0].hp, before[0]); assert.equal(s.boss.cast, null);
   }
 });
@@ -241,7 +238,7 @@ test('committed Echo pulses and dead-target Decree finish even after every threa
   assert.equal(echo.boss.cast?.pulses, 1);
   stepGame(echo, 1);
   assert.equal(echo.boss.target, -1);
-  assert.equal(echo.party[1].hp, afterFirst - 300);
+  assert.equal(echo.party[1].hp, afterFirst - 315);
   assert.equal(echo.boss.cast, null);
 
   const decree = combat();

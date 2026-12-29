@@ -1,5 +1,5 @@
 import type { Action, Role } from '../../game/types.ts';
-import { COMMANDS, keyboardEventBinding, normalizeControls, primaryCommand } from './control-settings.ts';
+import { COMMANDS, keyboardEventBinding, normalizeControls, roleCommand } from './control-settings.ts';
 import type { Command, ControlSettings } from './control-settings.ts';
 import type { MenuIntent } from './command-menu.ts';
 import { resetTouchStick, type InputMode, type TouchStickState } from './touch-input.ts';
@@ -8,10 +8,16 @@ export const deadzone = (n: number, threshold = 0.18) => !Number.isFinite(n) || 
 /** Positive local x is screen-right; positive local z is camera-forward. */
 export const movement = (x: number, z: number, yaw: number) => ({ x: bounded(-Math.cos(yaw) * x + Math.sin(yaw) * z, 1), z: bounded(Math.sin(yaw) * x + Math.cos(yaw) * z, 1) });
 
+function isBattlefield(target: EventTarget | null) {
+  const element = target as Element | null;
+  return element?.tagName === 'CANVAS' || !!element?.closest?.('svg[data-game-canvas]');
+}
+
 export interface InputOptions {
   send: (action: Action) => void;
   getFacing: () => number;
   getRole?: () => Role;
+  getSonOfZeus?: () => boolean;
   getCameraYaw: () => number;
   getSettings: () => ControlSettings;
   onPad: (present: boolean) => void;
@@ -29,9 +35,13 @@ const combat: Partial<Record<Command, Action>> = {
   engage: { type: 'engage' }, cleave: { type: 'weapon', id: 'cleave' },
   pierce: { type: 'weapon', id: 'pierce' }, resonance: { type: 'weapon', id: 'resonance' },
   fire: { type: 'magic', element: 'fire' }, ice: { type: 'magic', element: 'ice' }, lightning: { type: 'magic', element: 'lightning' },
-  provoke: { type: 'provoke' }, heal: { type: 'heal' }, guard: { type: 'guard' }, dodge: { type: 'dodge' },
+  provoke: { type: 'provoke' }, warCry: { type: 'warCry' }, heal: { type: 'heal' }, guard: { type: 'guard' }, dodge: { type: 'dodge' },
   revelry: { type: 'revelry' }, criticalDash: { type: 'criticalDash' },
+  shimmerWave: { type: 'shimmerWave' }, mendingThread: { type: 'mendingThread' },
+  elementalShot: { type: 'elementalShot' }, selectShot: { type: 'selectShot' },
   splitVolley: { type: 'splitVolley' }, rapidWeave: { type: 'rapidWeave' }, aegis: { type: 'aegis' },
+  fearless: { type: 'fearless' }, thunderclap: { type: 'thunderclap' }, rainOfFire: { type: 'rainOfFire' }, fission: { type: 'fission' }, rejuvenator: { type: 'rejuvenator' },
+  lightningShock: { type: 'lightningShock' }, bolt: { type: 'bolt' }, clap: { type: 'clap' },
 };
 const continuous = new Set<Command>(['forward', 'backward', 'left', 'right', 'cameraLeft', 'cameraRight', 'cameraUp', 'cameraDown', 'zoomIn', 'zoomOut']);
 const modifier = (code: string) => code === 'ShiftLeft' || code === 'ShiftRight';
@@ -70,7 +80,9 @@ export function bindInput(options: InputOptions): () => void {
   }
   function fire(command: Command) {
     if (command === 'commandMenu' && commandMenu) { clearHeld(); commandMenu.onInput('open'); return; }
-    if (command === 'primary1' || command === 'primary2' || command === 'primary3') command = primaryCommand(options.getRole?.() ?? 'vanguard', command);
+    const resolved = roleCommand(options.getRole?.() ?? 'vanguard', command, options.getSonOfZeus?.());
+    if (resolved === null) return;
+    command = resolved;
     if (command === 'targetEnemyNext') command = 'targetNext';
     if (command === 'targetEnemyPrevious') command = 'targetPrevious';
     const action = combat[command];
@@ -137,7 +149,7 @@ export function bindInput(options: InputOptions): () => void {
   function visibility() { if (document.hidden) clearHeld(); }
   function mouseDown(event: MouseEvent) {
     refreshSettings();
-    if ((event.target as HTMLElement)?.tagName !== 'CANVAS' || (event.button !== 0 && event.button !== 2) || !available() || menuOpen()) return;
+    if (!isBattlefield(event.target) || (event.button !== 0 && event.button !== 2) || !available() || menuOpen()) return;
     (document.activeElement as HTMLElement | null)?.blur?.();
     if (!playable()) return;
     options.onInputMode?.('keyboard');
@@ -151,17 +163,17 @@ export function bindInput(options: InputOptions): () => void {
   function mouseUp() { dragging = false; }
   function wheel(event: WheelEvent) {
     refreshSettings();
-    if (!playable() || (event.target as HTMLElement)?.tagName !== 'CANVAS') return;
+    if (!playable() || !isBattlefield(event.target)) return;
     event.preventDefault();
     const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1);
     onZoom(bounded(pixels, 1000) * 0.01 * settings.zoomSensitivity);
   }
   function contextMenu(event: MouseEvent) {
-    if (playable() && (event.target as HTMLElement)?.tagName === 'CANVAS') event.preventDefault();
+    if (playable() && isBattlefield(event.target)) event.preventDefault();
   }
   function touchDown(event: PointerEvent) {
     if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
-    if ((event.target as HTMLElement)?.tagName !== 'CANVAS' || !available() || menuOpen() || touchPointers.size >= 2) return;
+    if (!isBattlefield(event.target) || !available() || menuOpen() || touchPointers.size >= 2) return;
     (document.activeElement as HTMLElement | null)?.blur?.();
     if (!playable()) return;
     event.preventDefault(); options.onInputMode?.('touch');
@@ -189,13 +201,13 @@ export function bindInput(options: InputOptions): () => void {
     const dt = Math.max(0, Math.min((now - last) / 1000, 0.05)); last = now;
     const pad = Array.from(navigator.getGamepads?.() ?? []).find(candidate => candidate?.connected);
     if (!!pad !== padPresent) { padPresent = !!pad; onPad(padPresent); }
-    if ((pad?.index ?? null) !== padId) { padId = pad?.index ?? null; padArmed = false; menuPadArmed = false; previousButtons = pad?.buttons.map(button => button.pressed) ?? []; }
+    if ((pad?.index ?? null) !== padId) { padId = pad?.index ?? null; padArmed = false; menuPadArmed = false; previousButtons = pad?.buttons.map(button => button.pressed || button.value > .5) ?? []; }
     const navigating = menuOpen();
     if (navigating !== menuWasOpen) { clearHeld(); menuWasOpen = navigating; }
     const active = playable();
     if (!active && (wasPlayable || held.size || dragging || pendingModifiers.size)) clearHeld();
     wasPlayable = active;
-    const buttons = pad?.buttons.map(button => button.pressed) ?? [];
+    const buttons = pad?.buttons.map(button => button.pressed || button.value > .5) ?? [];
     const neutral = !buttons.some(Boolean) && (!pad || pad.axes.slice(0, 4).every(axis => deadzone(axis) === 0));
     if (pad && !neutral) options.onInputMode?.('controller');
     // Main menus/results have their own context. Confirm/back cannot cast or evade.
