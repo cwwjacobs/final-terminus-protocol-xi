@@ -309,4 +309,3 @@ test('the music player drives the adaptive media like an audio element', async (
   player.setVisibility(true); player.setVisibility(false);
   assert.equal(player.getSnapshot().playing, false, 'an explicit pause survives a visibility round trip');
 });
-

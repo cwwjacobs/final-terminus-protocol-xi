@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ATTACK_BASELINE, canUseActionRole, getAttackStats, GOD_ENRAGE_TIME, REVELRY, ROLES } from '../game/content.ts';
 import { applyAction, createGame, setHuman, stepGame } from '../game/engine.ts';
+import { nextGroundWave } from '../game/ground-enemies.ts';
 import type { GameState, Mode } from '../game/types.ts';
 
 function combat(mode: Mode = 'trial') {
@@ -13,6 +14,10 @@ function combat(mode: Mode = 'trial') {
     state.party[i].attackTimer = 10000;
   }
   applyAction(state, 0, { type: 'start' });
+  // These fixtures isolate stack/recast rules from the new finite ground waves.
+  state.combatTime = 300;
+  for (let wave = 0; wave < 3; wave++) state.enemies.push(...nextGroundWave(state).map(enemy => ({ ...enemy, hp: 0 })));
+  state.combatTime = 0;
   state.boss.attackTimer = state.boss.specialTimer = 10000;
   return state;
 }
@@ -42,7 +47,7 @@ test('Revelry grants one independent stack to every living ally regardless of ra
   assert.deepEqual(state.party.map(p => p.revelryStacks), [1, 4, 0, 1, 1]);
   assert.equal(state.party[0].cooldowns.revelry, REVELRY.cooldown);
   assert.equal(state.party[0].mp, mp);
-  assert.equal(state.party[0].tp, tp);
+  assert.equal(state.party[0].tp, tp + 500);
   assert.equal(state.events.at(-1)?.kind, 'revelry');
 });
 
@@ -56,6 +61,7 @@ test('Revelry rejects recasts before 45 seconds and caps each recipient at five'
   stepGame(state, 0.05);
   assert.equal(applyAction(state, 0, { type: 'revelry' }).ok, true);
   for (let cast = 0; cast < 5; cast++) {
+    state.storm.remaining = 300; // Isolate stack-cap behavior from environmental damage.
     advance(state, REVELRY.cooldown);
     assert.equal(applyAction(state, 0, { type: 'revelry' }).ok, true);
   }
@@ -146,7 +152,7 @@ test('a raid clears each damaged recipient independently while an evading ally r
   state.boss.cast = { name: 'Terminal Pulse', kind: 'raid', x: 0, z: -4, radius: 100, angle: 0, remaining: 0.05, total: 4 };
   stepGame(state, 0.05);
   assert.deepEqual(state.party.map(p => p.revelryStacks), [0, 0, 3, 0, 0]);
-  assert.equal(state.party[0].maxHp - state.party[0].hp, 91);
+  assert.equal(state.party[0].maxHp - state.party[0].hp, 96);
   assert.equal(state.party[2].hp, state.party[2].maxHp);
 });
 
@@ -199,7 +205,7 @@ test('autos and weaponskills scale with Physical attack and generate hate from a
   assert.equal(state.party[0].ce, 1 + 118 * 0.65);
   state.party[0].tp = 1000;
   assert.equal(applyAction(state, 0, { type: 'weapon', id: 'cleave' }).ok, true);
-  assert.equal(state.events.at(-1)?.value, 693, '660 base damage at105 Physical attack');
+  assert.equal(state.events.at(-1)?.value, 936, '660 base at105 Physical attack with35% elemental passive');
   assert.equal(state.party[0].revelryStacks, 1);
 });
 
@@ -211,7 +217,7 @@ test('closer and mage use their own stacks once for skillchains and Magic Bursts
   applyAction(state, 0, { type: 'weapon', id: 'cleave' });
   stepGame(state, 1.5);
   applyAction(state, 2, { type: 'weapon', id: 'pierce' });
-  assert.equal(state.events.find(e => e.kind === 'weapon' && e.actor === 2)?.value, 770);
+  assert.equal(state.events.find(e => e.kind === 'weapon' && e.actor === 2)?.value, 924);
   assert.equal(state.events.find(e => e.kind === 'chain')?.value, 693, '630 chain base scales once, not from already boosted770 weaponskill');
   applyAction(state, 3, { type: 'magic', element: 'fire' });
   assert.equal(state.events.at(-1)?.value, 1403, 'Magic Burst includes Hecate’s 10% trait bonus.');
@@ -233,7 +239,7 @@ test('physical and magical damage channels stay distinct when role attack bases 
     applyAction(state, 0, { type: 'weapon', id: 'cleave' });
     stepGame(state, 1.5);
     applyAction(state, 2, { type: 'weapon', id: 'pierce' });
-    assert.equal(state.events.find(e => e.kind === 'weapon' && e.actor === 2)?.value, 1435, '700 ×205 Physical attack /100');
+    assert.equal(state.events.find(e => e.kind === 'weapon' && e.actor === 2)?.value, 1722, '700 ×205 Physical attack /100 ×1.2 elemental passive');
     assert.equal(state.events.find(e => e.kind === 'chain')?.value, 977, '630 ×155 Magic attack /100');
     applyAction(state, 3, { type: 'magic', element: 'fire' });
     assert.equal(state.events.at(-1)?.value, 1739, '1020 ×155 Magic attack /100 ×1.1 burst trait');
@@ -251,5 +257,5 @@ test('Revelry does not increase healing or mitigation', () => {
   assert.equal(state.events.at(-1)?.value, 690);
   assert.equal(state.party[4].revelryStacks, 5);
   hit(state, 4);
-  assert.equal(state.party[4].maxHp - state.party[4].hp, 740);
+  assert.equal(state.party[4].maxHp - state.party[4].hp, 777);
 });

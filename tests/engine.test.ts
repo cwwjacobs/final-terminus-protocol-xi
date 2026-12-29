@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { applyAction, createGame, isInTelegraph, setHuman, stepGame } from '../game/engine.ts';
+import { nextGroundWave } from '../game/ground-enemies.ts';
 import { ARENA_RADIUS, canUseActionRole, CHAIN_MIN_DELAY, GOD_ENRAGE_TIME, ROLES, WEAPONS } from '../game/content.ts';
 import type { Action, GameState, Mode } from '../game/types.ts';
 
@@ -84,7 +85,7 @@ test('weaponskill checks TP, range, engagement and cooldown before spending all 
   state.party[0].engaged = true;
   state.party[0].tp = 2500;
   assert.equal(applyAction(state, 0, { type: 'weapon', id: 'cleave' }).ok, true);
-  assert.equal(state.party[0].tp, 0);
+  assert.equal(state.party[0].tp, 200);
   assert.equal(state.chain?.property, 'Liquefaction');
   state.party[0].tp = 1000;
   assert.equal(applyAction(state, 0, { type: 'weapon', id: 'pierce' }).ok, false);
@@ -185,8 +186,8 @@ test('telegraph geometry agrees with resolution; guard mitigates a raid; fallen 
   applyAction(state, 0, { type: 'guard' });
   state.party[2].hp = 100;
   stepGame(state, 0.05);
-  assert.equal(state.party[0].maxHp - state.party[0].hp, 91);
-  assert.equal(state.party[1].maxHp - state.party[1].hp, 260);
+  assert.equal(state.party[0].maxHp - state.party[0].hp, 96);
+  assert.equal(state.party[1].maxHp - state.party[1].hp, 273);
   assert.equal(state.party[2].hp, 0);
   assert.equal(applyAction(state, 2, { type: 'heal' }).ok, false);
 });
@@ -255,7 +256,7 @@ test('one player plus four trusts sustain the complete trial and god encounter l
     const { state, chains, bursts, phases } = simulate(mode);
     assert.equal(state.status, 'victory', `${mode} failed at ${state.time}s`);
     t.diagnostic(`${mode}: victory in ${state.time.toFixed(2)}s, ${chains} skillchains, ${bursts} magic bursts, ${phases + 1} phases`);
-    assert.ok(state.time >= (mode === 'trial' ? 100 : 300) && state.time < (mode === 'trial' ? 180 : 500), `${mode}: ${state.time}s`);
+    assert.ok(state.time >= (mode === 'trial' ? 80 : 240) && state.time < (mode === 'trial' ? 180 : 500), `${mode}: ${state.time}s`);
     assert.ok(chains > 10 && bursts > 8);
     assert.equal(phases, 2);
     assert.equal(state.boss.hp, 0);
@@ -280,21 +281,29 @@ test('party wipe closes the encounter and events remain bounded', () => {
   assert.ok(trial.eventSeq > 60);
 });
 
-test('god collapse uses combat elapsed time, warns visibly, and defeats an idle player with trusts', () => {
+test('god collapse uses combat elapsed time, warns visibly, and defeats an idle party', () => {
   const state = createGame('god');
+  state.party.forEach((actor, slot) => { setHuman(state, slot, true); actor.attackTimer = 10000; });
+  state.boss.attackTimer = state.boss.specialTimer = 10000;
+  state.storm.remaining = 10000;
   for (let i = 0; i < 20; i++) stepGame(state, 30);
   assert.equal(state.time, 600);
   assert.equal(state.combatTime, 0, 'preparation time cannot consume the god deadline');
   applyAction(state, 0, { type: 'start' });
+  // Isolate the hard deadline from ordinary enemy damage by completing the
+  // finite ground-wave ledger, just as boss attacks and storm are disabled.
+  state.combatTime = 300;
+  for (let wave = 0; wave < 3; wave++) state.enemies.push(...nextGroundWave(state).map(enemy => ({ ...enemy, hp: 0 })));
+  state.combatTime = 0;
   assert.equal(state.combatTime, 0);
   assert.ok(state.events.some(e => e.kind === 'warning' && e.text.includes('7:30')));
-  while (state.combatTime < GOD_ENRAGE_TIME - 30) stepGame(state, 0.05);
+  while (state.status === 'fighting' && state.combatTime < GOD_ENRAGE_TIME - 30) stepGame(state, 0.05);
   assert.equal(state.status, 'fighting');
   assert.ok(state.events.some(e => e.kind === 'warning' && e.text.includes('30 seconds')));
-  while (state.combatTime < GOD_ENRAGE_TIME - 10) stepGame(state, 0.05);
+  while (state.status === 'fighting' && state.combatTime < GOD_ENRAGE_TIME - 10) stepGame(state, 0.05);
   assert.equal(state.boss.cast?.name, 'Coherence Collapse');
   assert.equal(state.boss.cast?.remaining, 10);
-  while (state.combatTime < GOD_ENRAGE_TIME - 0.05) stepGame(state, 0.05);
+  while (state.status === 'fighting' && state.combatTime < GOD_ENRAGE_TIME - 0.05) stepGame(state, 0.05);
   assert.equal(state.status, 'fighting');
   // The time limit must not be bypassable by a last-frame defensive action.
   for (const actor of state.party) { actor.guardUntil = state.time + 10; actor.dodgeUntil = state.time + 10; }

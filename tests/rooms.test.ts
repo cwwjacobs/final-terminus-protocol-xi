@@ -1,3 +1,5 @@
+import { stepGame } from '../game/engine.ts';
+import { SENTINEL_ENTRY_SECONDS } from '../game/logos.ts';
 import test from "node:test";
 import assert from "node:assert/strict";
 import { REVELRY } from "../game/content.ts";
@@ -264,6 +266,39 @@ test("the ready lobby stays out of combat until its host explicitly starts", asy
   const started = await sync(repo, owner, 1, NOW + 2250, [{ type: "start" }]);
   assert.equal(started.state.status, "fighting");
   assert.equal(started.actionResults?.[0].ok, true);
+});
+
+test('the host waits for every connected loading client; readiness belongs to its authenticated session', async () => {
+  const repo=new MemoryRepository();
+  const owner=await handleRoomRequest(repo,{op:'create',mode:'trial',loaded:false},NOW) as RoomCredentials;
+  const guest=await handleRoomRequest(repo,{op:'join',code:owner.code,loaded:false},NOW) as RoomCredentials;
+  const send=(session:RoomCredentials,seq:number,at:number,loaded:boolean,actions:unknown[]=[])=>handleRoomRequest(repo,{op:'sync',code:session.code,token:session.token,seq,loaded,actions},at) as Promise<RoomSnapshot>;
+  const waiting=await send(owner,0,NOW+250,true,[{type:'start'}]);
+  assert.equal(waiting.state.status,'ready');assert.equal(waiting.state.combatTime,0);
+  assert.match(waiting.actionResults?.[0].error??'',/loading/);
+  assert.equal(waiting.members[owner.slot].loaded,true);assert.equal(waiting.members[guest.slot].loaded,false);
+  await send(guest,0,NOW+500,true);
+  // An old packet cannot rewind a client's loading state.
+  const duplicate=await send(guest,0,NOW+750,false);assert.equal(duplicate.members[guest.slot].loaded,true);
+  const started=await send(owner,1,NOW+1000,true,[{type:'start'}]);
+  assert.equal(started.state.status,'fighting');assert.equal(started.actionResults?.[0].ok,true);
+});
+
+test('a disconnected loading player becomes a trust and does not deadlock the ready party', async () => {
+  const repo=new MemoryRepository();
+  const owner=await handleRoomRequest(repo,{op:'create',mode:'trial',loaded:true},NOW) as RoomCredentials;
+  const guest=await handleRoomRequest(repo,{op:'join',code:owner.code,loaded:false},NOW) as RoomCredentials;
+  const started=await sync(repo,owner,0,NOW+TRUST_TIMEOUT_MS+250,[{type:'start'}]);
+  assert.equal(started.state.status,'fighting');assert.equal(started.members[guest.slot].reserved,true);
+  assert.equal(started.state.party[guest.slot].human,false);
+});
+
+test('loading flags are bounded booleans and cannot grant readiness to another player', async () => {
+  const repo=new MemoryRepository(),owner=await create(repo);
+  for(const loaded of [null,0,1,'true',{},[]])for(const request of [{op:'create',mode:'trial',loaded},{op:'join',code:owner.code,loaded},{op:'sync',code:owner.code,token:owner.token,seq:0,actions:[],loaded}])assert.throws(()=>parseRoomRequest(request),/boolean/);
+  assert.throws(()=>parseRoomRequest({op:'sync',code:owner.code,token:owner.token,seq:0,actions:[],loaded:true,slot:1}),/Unexpected/);
+  const loading=await handleRoomRequest(repo,{op:'sync',code:owner.code,token:owner.token,seq:0,actions:[{type:'revelry'}],loaded:false},NOW+250) as RoomSnapshot;
+  assert.equal(loading.actionResults?.[0].ok,false);assert.equal(loading.state.party[0].revelryStacks,0);
 });
 
 test("host departure transfers authority and legacy rooms derive host metadata safely", async () => {
@@ -584,6 +619,7 @@ test("new combat requests accept intent and optional healing slot, never outcome
   const actions = [
     { type: "criticalDash" }, { type: "splitVolley" }, { type: "rapidWeave" }, { type: "aegis" },
     { type: "heal" }, { type: "heal", target: 0 }, { type: "heal", target: 4 },
+    { type: "shimmerWave" }, { type: "mendingThread" }, { type: "mendingThread", target: 0 },
   ];
   const parsed = parseRoomRequest({ ...base, actions });
   assert.equal(parsed.op, "sync");
@@ -596,10 +632,10 @@ test("new combat requests accept intent and optional healing slot, never outcome
   for (const action of actions) for (const extra of forbidden) {
     assert.throws(() => parseRoomRequest({ ...base, actions: [{ ...action, ...extra }] }), status(400));
   }
-  for (const target of [-1, 5, 0.5, null, undefined, NaN, Infinity, "1"]) {
-    assert.throws(() => parseRoomRequest({ ...base, actions: [{ type: "heal", target }] }), status(400));
+  for (const type of ["heal", "mendingThread"]) for (const target of [-1, 5, 0.5, null, undefined, NaN, Infinity, "1"]) {
+    assert.throws(() => parseRoomRequest({ ...base, actions: [{ type, target }] }), status(400));
   }
-  for (const type of ["criticalDash", "splitVolley", "rapidWeave", "aegis"]) {
+  for (const type of ["criticalDash", "splitVolley", "rapidWeave", "aegis", "shimmerWave"]) {
     assert.throws(() => parseRoomRequest({ ...base, actions: [{ type, target: 0 }] }), status(400));
   }
 });
@@ -658,7 +694,7 @@ test("Critical Dash duplicate requests and reconnect snapshots retain the hit cu
   assert.equal(activation.state.party[0].sequence?.id, 1);
   const partial = await sync(repo, owner, 1, NOW + 400);
   assert.equal(partial.state.party[0].sequence?.nextHit, 1);
-  assert.equal(partial.state.runStats.party[0].damage, 224);
+  assert.equal(partial.state.runStats.party[0].damage, 302);
   const before = structuredClone(repo.rows.get(owner.code));
   const duplicate = await sync(repo, owner, 1, NOW + 800, [{ type: "criticalDash" }]);
   assert.deepEqual(duplicate, partial);
@@ -731,4 +767,59 @@ test("a trust heal during reconnect cannot acknowledge a rejected manual heal in
   assert.deepEqual(response.actionResults?.map(({ index, ok }) => ({ index, ok })), [{ index: 0, ok: false }]);
   assert.equal(response.actionSeq, 0);
   assert.ok(response.actionResults?.[0].error?.includes("cooldown"));
+});
+
+test('only the host can descend after Crown victory; room snapshots preserve unlocked ultimates and reject wrong-role casts', async () => {
+  const repo = new MemoryRepository(); const owner = await create(repo);
+  const mage = await handleRoomRequest(repo, { op: 'join', code: owner.code, slot: 3 }, NOW) as RoomCredentials;
+  const stored = repo.rows.get(owner.code)!; stored.state.status = 'victory'; stored.state.boss.hp = 0;
+  const rejected = await sync(repo, mage, 0, NOW + 100, [{ type: 'faceLogos' }]);
+  assert.equal(rejected.state.encounter, 'crown'); assert.equal(rejected.actionResults?.[0].ok, false);
+  assert.match(rejected.actionResults?.[0].error ?? '', /host/);
+  const descended = await sync(repo, owner, 0, NOW + 200, [{ type: 'faceLogos' }]);
+  assert.equal(descended.state.encounter, 'logos'); assert.equal(descended.state.ultimatesUnlocked, false); assert.equal(descended.state.logos.stage, 'descent');
+  assert.equal(descended.state.boss.name, 'Logos'); assert.equal(descended.state.enemies.length, 6);
+  const current = repo.rows.get(owner.code)!.state;
+  current.party.forEach(a=>{a.human=true;}); stepGame(current,30); stepGame(current,30); stepGame(current,SENTINEL_ENTRY_SECONDS); current.enemies.forEach(e=>{e.hp=0;}); stepGame(current,.05); current.party[3].z=-6;
+  const cast = await sync(repo, mage, 1, NOW + 250, [{ type: 'fission' }]);
+  assert.equal(cast.actionResults?.[0].ok, true); assert.equal(cast.state.party[3].cooldowns.fission, 600);
+  const retry = await sync(repo, mage, 1, NOW + 300, [{ type: 'fission' }]);
+  assert.ok(retry.state.party[3].cooldowns.fission <= 600);
+  assert.equal(retry.state.events.filter(e => e.kind === 'ability' && e.source === 'fission').length, 1, 'retries do not replay the ultimate');
+  const wrongRole = await sync(repo, mage, 2, NOW + 350, [{ type: 'thunderclap' }]);
+  assert.equal(wrongRole.actionResults?.[0].ok, false); assert.equal(wrongRole.state.party[3].sonOfZeus, false);
+});
+
+test('descent votes belong to each authenticated player and retries cannot replay the transition', async () => {
+  const repo = new MemoryRepository(), owner = await create(repo);
+  const guest = await handleRoomRequest(repo, { op: 'join', code: owner.code, slot: 3 }, NOW) as RoomCredentials;
+  const stored = repo.rows.get(owner.code)!; stored.state.status = 'victory'; stored.state.boss.hp = 0;
+  await sync(repo, owner, 0, NOW + 100, [{ type: 'faceLogos' }]);
+  const waiting = await sync(repo, guest, 0, NOW + 200, [{ type: 'readyForLogos', ready: true }]);
+  assert.equal(waiting.state.logos.stage, 'descent'); assert.deepEqual(waiting.state.logos.readySlots, [guest.slot]);
+  const retry = await sync(repo, guest, 0, NOW + 250, [{ type: 'readyForLogos', ready: false }]);
+  assert.deepEqual(retry.state.logos.readySlots, [guest.slot], 'duplicate sequence cannot overwrite an accepted vote');
+  const started = await sync(repo, owner, 1, NOW + 300, [{ type: 'readyForLogos', ready: true }]);
+  assert.equal(started.state.logos.stage, 'sentinels'); assert.equal(started.actionResults?.[0].ok, true);
+  const duplicate = await sync(repo, owner, 1, NOW + 350, [{ type: 'readyForLogos', ready: true }]);
+  assert.equal(duplicate.state.events.filter(event => event.kind === 'sentinels_awaken').length, 1);
+  assert.equal(duplicate.state.ultimatesUnlocked, false);
+});
+
+test('Heracles War Cry is authoritative in rooms and duplicate packets cannot spend twice', async () => {
+  const repo = new MemoryRepository();
+  const owner = await handleRoomRequest(repo, { op: 'create', mode: 'trial', slot: 1 }, NOW) as RoomCredentials;
+  const stored = repo.rows.get(owner.code)!;
+  stored.state.party.forEach(actor => { actor.x = 0; actor.z = 0; actor.attackTimer = 1000; });
+  const result = await sync(repo, owner, 1, NOW, [{ type: 'start' }, { type: 'warCry' }]);
+  assert.ok(result.actionResults?.every(action => action.ok));
+  assert.equal(result.state.party[1].warCryRemaining, 12);
+  assert.equal(result.state.party[1].mp, 360);
+  assert.equal(result.state.party[1].cooldowns.warCry, 30);
+  const hp = result.state.boss.hp;
+  const duplicate = await sync(repo, owner, 1, NOW, [{ type: 'start' }, { type: 'warCry' }]);
+  assert.equal(duplicate.state.party[1].mp, 360); assert.equal(duplicate.state.boss.hp, hp);
+  const other = await handleRoomRequest(repo, { op: 'join', code: owner.code, slot: 2 }, NOW) as RoomCredentials;
+  const rejected = await sync(repo, other, 1, NOW, [{ type: 'warCry' }]);
+  assert.equal(rejected.actionResults?.[0].ok, false);
 });
