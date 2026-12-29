@@ -21,6 +21,7 @@ import EnemyMark from './EnemyMark';
 import { useGameMusic } from './use-game-music';
 import MusicControls from './MusicControls';
 import { MUSIC_SOURCE } from './music-settings';
+import { createAdaptiveMusic, musicCue, supportsAdaptiveMusic, type AdaptiveMusicMedia } from './adaptive-music';
 import { normalizeInviteCode, roomInviteUrl } from '../../lib/room-invite';
 import { roomBattlefieldOpened, roomSyncActions } from './room-sync';
 import type { RoomMember } from '../../lib/rooms';
@@ -56,6 +57,11 @@ const clone=(s:GameState)=>JSON.parse(JSON.stringify(s)) as GameState;
 const clock=(s:number)=>`${Math.floor(s/60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')}`;
 export default function GameClient(){
  const music=useGameMusic();
+ // The rendered element is the baseline; where Web Audio exists the adaptive stem engine takes its place after mount (same markup on server and client).
+ const adaptive=useRef<AdaptiveMusicMedia|null>(null);
+ const attachMedia=music.attachMedia;
+ useEffect(()=>{if(!supportsAdaptiveMusic())return;const media=createAdaptiveMusic({fallbackUrl:MUSIC_SOURCE});adaptive.current=media;attachMedia(media);return()=>{attachMedia(null);media.dispose();adaptive.current=null;};
+ },[attachMedia]);
  const [frontView,setFrontViewState]=useState<MainMenuView|null>('splash');const frontRef=useRef<MainMenuView|null>('splash');
  const [setupMode,setSetupMode]=useState<Mode>('trial'),[setupSlot,setSetupSlot]=useState(0),[booted,setBooted]=useState(false);
  const [hostSlot,setHostSlot]=useState<number|null>(null),[members,setMembers]=useState<RoomMember[]>([]),[roomError,setRoomError]=useState(''),[canReconnect,setCanReconnect]=useState(false),[leaveFailed,setLeaveFailed]=useState(false);
@@ -156,6 +162,8 @@ export default function GameClient(){
   },100);
   return()=>clearInterval(id);
  },[]);
+ const cue=musicCue(state,frontView||menu||isPaused?'front':'play');
+ useEffect(()=>{adaptive.current?.setCue(cue);},[cue,attachMedia]);
  // Stable room callbacks preserve in-flight packets across presentation renders.
  const adoptRoomSlot=useCallback((data:RoomPacket,current:Session)=>{if(data.slot!==current.slot){current.slot=data.slot;slotRef.current=data.slot;setSlot(data.slot);selectAlly(null);pendingHeals.current=[];queue.current=[];move.current={type:'move',x:0,z:0,facing:data.state.party[data.slot].facing};setPresentationEpoch(n=>n+1);setControlEpoch(n=>n+1);try{sessionStorage.setItem(SESSION,JSON.stringify(current));}catch{}}},[selectAlly]);
  const restoreLocalAfterRoom=useCallback(()=>{let saved=localReturn.current;try{if(!saved){const raw=JSON.parse(localStorage.getItem(SAVE)||'null');const restored=restoreSave(raw?.state);if(restored)saved={state:restored,slot:Number.isInteger(raw.slot)&&raw.slot>=0&&raw.slot<5?raw.slot:0};}}catch{}const next=saved??{state:createGame(setupMode),slot:0};simulation.current=clone(next.state);slotRef.current=next.slot;setSlot(next.slot);simulation.current.party.forEach((_,i)=>setHuman(simulation.current,i,i===next.slot));setState(clone(simulation.current));setPresentationEpoch(n=>n+1);setControlEpoch(n=>n+1);setHostSlot(null);setMembers([]);queue.current=[];pendingHeals.current=[];selectAlly(null);selectedTargetRef.current=null;setSelectedTarget(null);setResultDismissed(false);resultRef.current=false;setMenu(null);setFrontView('home');paused.current=false;setPaused(false);},[setupMode,selectAlly,setMenu]);
@@ -201,7 +209,7 @@ export default function GameClient(){
  uiHandlers.current={toggle:()=>{if(menuRef.current)close();else{if(resultRef.current)dismissResults();setMenu('pause');}},input:intent=>{if(intent==='back'){if(menuRef.current)backMenu();else if(frontRef.current){if(frontRef.current==='lobby'||frontRef.current==='loading'&&sessionRef.current)setMenu('exit');else if(frontRef.current!=='home')setFrontView('home');}else if(resultRef.current)dismissResults();else setMenu('pause');return;}const root=gameShell.current?.querySelector<HTMLElement>('.modal[role=dialog]')??gameShell.current?.querySelector<HTMLElement>('[role=dialog]')??gameShell.current?.querySelector<HTMLElement>('.entry-card')??gameShell.current?.querySelector<HTMLElement>('.encounter-summary')??gameShell.current?.querySelector<HTMLElement>('.logos-intermission');if(!root)return;if(intent==='confirm'){const active=document.activeElement as HTMLElement|null;if(active&&root.contains(active)){if(active.matches('button:not(:disabled),input[type=checkbox],summary'))active.click();else active.focus();}else root.querySelector<HTMLElement>('[data-autofocus],button.primary')?.click();}else if(['up','down','left','right'].includes(intent)){const active=document.activeElement as HTMLElement|null;if((intent==='left'||intent==='right')&&active?.matches('.result-table-scroll')&&active.scrollWidth>active.clientWidth){active.scrollBy({left:intent==='left'?-160:160,behavior:'instant'});return;}navigateDialog(root,intent as 'up'|'down'|'left'|'right');}}};
  const key=(command:Command)=>keyLabel(controls.keys[command])||'—';
  const hint=(command:Command)=>inputProfile.touch?'Tap':inputProfile.interface==='controller'?(controls.buttons[command]===undefined?'—':buttonLabel(controls.buttons[command]!)):key(command);
- return <main className="game-shell" data-quality={settings.quality} data-layout={inputProfile.touch?'touch':'desktop'} data-interface={inputProfile.interface} data-input={inputProfile.detected} data-status={state.status} data-front={!!frontView} ref={gameShell} tabIndex={-1}>
+ return <main className="game-shell" data-quality={settings.quality} data-layout={inputProfile.touch?'touch':'desktop'} data-interface={inputProfile.interface} data-input={inputProfile.detected} data-status={state.status} data-front={!!frontView} data-music={cue} ref={gameShell} tabIndex={-1}>
   <audio ref={music.audioRef} src={MUSIC_SOURCE} loop preload="none" aria-hidden="true"/>
   {(!frontView||frontView==='lobby'||frontView==='loading')&&(settings.view==='vector'?
    <VectorBattlefield state={state} slot={slot} camera={cameraState} selectedTarget={selectedTarget} selectedAlly={selectedAlly} onReady={onSceneLoad}/>:
